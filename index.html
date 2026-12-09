@@ -119,6 +119,9 @@ input[type=text]{width:55%}textarea{width:100%;min-height:110px;font:12px/1.4 ui
   </div>
   <div class="body" id="tRes"><div class="empty">No analysis yet. Tap the shutter.</div></div>
   <div class="body" id="tSet" hidden>
+    <h3>Engine</h3>
+    <label class="row"><span>Run Mirage on<small id="engNote">Native needs mirage-serve running in Termux</small></span><select id="oEngine"><option value="auto">Auto (native if running)</option><option value="native">Native only</option><option value="wasm">Browser only</option></select></label>
+    <div style="display:flex;gap:8px;margin:10px 0 4px;flex-wrap:wrap"><button class="btn" id="bReconnect">Reconnect native engine</button><button class="btn" id="bSetup">Copy Termux setup command</button></div>
     <h3>Sections</h3>
     <label class="row">Scene<input type="checkbox" data-sec="scene" checked></label>
     <label class="row">Objects<input type="checkbox" data-sec="objects" checked></label>
@@ -182,7 +185,7 @@ const ASSETS=[
 const CACHE='mirage-cam-v1';
 const $=s=>document.querySelector(s);
 const vid=$('#vid'),img=$('#img'),ov=$('#ov'),ctx=ov.getContext('2d');
-const S={worker:null,ready:false,busy:false,live:false,facing:'environment',stream:null,devices:[],lensIdx:0,torch:false,src:null,last:null,lastAt:0,frameMirror:false,seq:0,wake:null,frozen:false};
+const S={engine:'wasm',wasmLoading:null,pending:new Map(),worker:null,ready:false,busy:false,live:false,facing:'environment',stream:null,devices:[],lensIdx:0,torch:false,src:null,last:null,lastAt:0,frameMirror:false,seq:0,wake:null,frozen:false};
 
 /* ---------- status ---------- */
 function status(text,kind){$('#stt').textContent=text;$('#sd').className='dot '+(kind||'')}
@@ -201,14 +204,14 @@ function buildOptions(){
 }
 function syncJson(){if(!$('#oCustom').checked)$('#oJson').value=JSON.stringify(JSON.parse(buildOptions()),null,1)}
 function saveSettings(){
-  const s={sec:[...document.querySelectorAll('[data-sec]')].map(c=>c.checked),mask:$('#oMask').checked,desc:$('#oDesc').checked,conf:$('#oConf').value,lang:$('#oLang').value,kw:$('#oKw').value,size:$('#oSize').value,gap:$('#oGap').value,custom:$('#oCustom').checked,json:$('#oJson').value};
+  const s={sec:[...document.querySelectorAll('[data-sec]')].map(c=>c.checked),mask:$('#oMask').checked,desc:$('#oDesc').checked,conf:$('#oConf').value,lang:$('#oLang').value,kw:$('#oKw').value,size:$('#oSize').value,gap:$('#oGap').value,custom:$('#oCustom').checked,json:$('#oJson').value,engine:$('#oEngine').value};
   store.set('settings',s);$('#confV').textContent=(+$('#oConf').value).toFixed(2);syncJson();
 }
 function loadSettings(){
   const s=store.get('settings',null);if(s){
     document.querySelectorAll('[data-sec]').forEach((c,i)=>{if(s.sec&&i in s.sec)c.checked=s.sec[i]});
     $('#oMask').checked=!!s.mask;$('#oDesc').checked=s.desc!==false;$('#oConf').value=s.conf||0.3;$('#oLang').value=s.lang||'en';
-    $('#oKw').value=s.kw||'';$('#oSize').value=s.size||'512';$('#oGap').value=s.gap||'0';$('#oCustom').checked=!!s.custom;$('#oJson').value=s.json||'';
+    $('#oKw').value=s.kw||'';$('#oSize').value=s.size||'512';$('#oGap').value=s.gap||'0';$('#oCustom').checked=!!s.custom;$('#oJson').value=s.json||'';$('#oEngine').value=s.engine||'auto';
   }
   $('#confV').textContent=(+$('#oConf').value).toFixed(2);syncJson();
 }
@@ -237,7 +240,7 @@ async function loadEngine(){
   const w=new Worker(URL.createObjectURL(new Blob([$('#wsrc').textContent],{type:'text/javascript'})));
   await new Promise((res,rej)=>{w.onmessage=({data})=>{if(data.type==='ready')res();else if(data.type==='fatal')rej(new Error(data.message))};w.onerror=e=>rej(new Error(e.message||'Worker failed'));
     w.postMessage({type:'init',js,wasm:bufs[1],cact:bufs[2]},[bufs[1],bufs[2]])});
-  w.onmessage=onWorker;S.worker=w;S.ready=true;status(S.stream?'Ready':'Ready — start a camera','ok');
+  w.onmessage=onWorker;S.worker=w;S.ready=true;if(S.engine!=='native')status(S.stream?'Ready':'Ready — start a camera','ok');
 }
 
 /* ---------- camera ---------- */
@@ -254,7 +257,7 @@ async function startCamera(){
   await listDevices();
   const caps=tr.getCapabilities?tr.getCapabilities():{};$('#bTorch').disabled=!caps.torch;S.torch=false;$('#bTorch').setAttribute('aria-pressed','false');
   $('#bLens').disabled=!(S.facing==='environment'&&S.devices.filter(d=>d.facing==='back').length>1);
-  clearOverlay();if(S.ready)status('Ready','ok');
+  clearOverlay();if(engineReady())status(engineName()+' engine ready','ok');
 }
 function stopCamera(){if(S.stream){S.stream.getTracks().forEach(t=>t.stop());S.stream=null}}
 async function listDevices(){
@@ -271,22 +274,61 @@ function frameFrom(el){
   const rgb=new Uint8Array(w*h*3);for(let i=0,j=0;i<d.length;i+=4){rgb[j++]=d[i];rgb[j++]=d[i+1];rgb[j++]=d[i+2]}
   return {rgb,width:w,height:h};
 }
-function analyse(){
-  if(!S.ready||S.busy)return;const el=S.src==='img'?img:vid;const f=frameFrom(el);if(!f){status('No frame yet','bad');return}
-  S.busy=true;S.seq++;status(S.live?'Live · analysing…':'Analysing…','busy');
-  S.worker.postMessage({type:'describe',id:S.seq,rgb:f.rgb.buffer,width:f.width,height:f.height,options:buildOptions(),language:$('#oLang').value,keywords:$('#oKw').value.trim()},[f.rgb.buffer]);
+/* ---------- engines: native (localhost) or browser (WASM) ---------- */
+const LOCAL='http://127.0.0.1:8787';
+function engineReady(){return S.engine==='native'||S.ready}
+function engineName(){return S.engine==='native'?'Native':'Browser'}
+async function probeNative(){
+  try{const r=await fetch(LOCAL+'/health',{cache:'no-store',signal:AbortSignal.timeout(1500)});const j=await r.json();return !!(j.ok&&j.engine==='cactus-native'&&(j.models&4))}catch(e){return false}
 }
-function onWorker({data}){
-  S.busy=false;
-  if(data.type==='error'){status(data.message,'bad');if(S.live)setTimeout(loop,1500);return}
-  if(data.type!=='result')return;
-  S.last=data.result;S.lastAt=performance.now();
-  $('#perf').hidden=false;$('#perf').textContent=Math.round(data.ms)+' ms';
-  status(S.live?'Live':(S.src==='cam'?'Frozen — tap shutter to resume':'Done'),'ok');
-  draw();renderResults();
-  if(S.live)setTimeout(loop,+$('#oGap').value);
+function useNative(){S.engine='native';status(S.stream||S.src==='img'?'Native engine connected':'Native engine — start a camera','ok');updateAbout()}
+function ensureWasm(){if(!S.wasmLoading){S.wasmLoading=loadEngine().catch(e=>{S.wasmLoading=null;status(e.message,'bad');progress(null)})}return S.wasmLoading}
+async function initEngine(){
+  const pref=$('#oEngine').value;
+  if(pref!=='wasm'){status('Looking for the native engine…','busy');if(await probeNative()){useNative();return}}
+  S.engine='wasm';
+  if(pref==='native'){status('Native engine not running — start it in Termux, then tap Reconnect','bad');return}
+  ensureWasm();
+}
+async function nativeDescribe(f,options,language,keywords){
+  const r=await fetch(LOCAL+'/describe',{method:'POST',cache:'no-store',body:f.rgb,headers:{'Content-Type':'application/octet-stream','X-Width':String(f.width),'X-Height':String(f.height),
+    'X-Options':encodeURIComponent(options),'X-Language':encodeURIComponent(language),'X-Keywords':encodeURIComponent(keywords)}});
+  const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){throw new Error('Native engine sent invalid JSON')}
+  if(!r.ok)throw Object.assign(new Error(j.error||'Native engine error'),{engineError:true});
+  return {result:j,ms:+r.headers.get('X-Ms')||0};
+}
+function wasmDescribe(f,options,language,keywords){
+  return new Promise((res,rej)=>{const id=++S.seq;S.pending.set(id,{res,rej});
+    S.worker.postMessage({type:'describe',id,rgb:f.rgb.buffer,width:f.width,height:f.height,options,language,keywords},[f.rgb.buffer])});
+}
+function onWorker({data}){const p=S.pending.get(data.id);if(!p)return;S.pending.delete(data.id);
+  if(data.type==='result')p.res({result:data.result,ms:data.ms});else p.rej(new Error(data.message||'Analysis failed'))}
+async function analyse(){
+  if(S.busy)return;
+  if(!engineReady()){status('Model still loading…','busy');ensureWasm();return}
+  const el=S.src==='img'?img:vid;const f=frameFrom(el);if(!f){status('No frame yet','bad');return}
+  S.busy=true;status((S.live?'Live · ':'')+engineName()+' · analysing…','busy');
+  const options=buildOptions(),language=$('#oLang').value,keywords=$('#oKw').value.trim(),t0=performance.now();
+  let wait=+$('#oGap').value;
+  try{
+    const {result,ms}=await (S.engine==='native'?nativeDescribe(f,options,language,keywords):wasmDescribe(f,options,language,keywords));
+    S.last=result;S.lastAt=performance.now();
+    $('#perf').hidden=false;$('#perf').textContent=engineName()+' · '+Math.round(ms)+' ms';$('#perf').title='Round trip '+Math.round(S.lastAt-t0)+' ms';
+    status(S.live?'Live':(S.src==='cam'?'Frozen — tap shutter to resume':'Done'),'ok');
+    draw();renderResults();
+  }catch(e){
+    if(S.engine==='native'&&!e.engineError){
+      S.engine='wasm';if($('#oEngine').value==='native'){status('Native engine stopped — restart it in Termux','bad');S.live&&setLive(false)}
+      else{status('Native engine stopped — switching to browser engine','bad');ensureWasm()}
+      updateAbout();
+    }else status(e.message,'bad');
+    wait=Math.max(wait,1500);
+  }finally{S.busy=false}
+  if(S.live)setTimeout(loop,wait);
 }
 function loop(){if(!S.live)return;if(document.hidden||!S.stream){setTimeout(loop,500);return}analyse()}
+/* In Auto, keep looking for a native engine started after the page opened. */
+setInterval(async()=>{if($('#oEngine').value==='auto'&&S.engine!=='native'&&!S.busy&&!document.hidden&&await probeNative())useNative()},15000);
 
 /* ---------- overlay ---------- */
 const hue=id=>(id*67+80)%360,col=(id,a)=>'hsla('+hue(id)+',95%,62%,'+a+')';
@@ -338,7 +380,7 @@ $('#shut').addEventListener('click',async()=>{
   if(S.live){setLive(false);return}
   if(!S.stream&&S.src!=='img'){await startCamera();return}
   if(S.src==='cam'&&S.frozen){vid.play();S.frozen=false;S.last=null;clearOverlay();status('Ready','ok');return}
-  if(!S.ready){status('Model still loading…','busy');return}
+  if(!engineReady()){status('Model still loading…','busy');ensureWasm();return}
   if(S.src==='cam'){vid.pause();S.frozen=true}
   analyse();
 });
@@ -360,16 +402,20 @@ $('#tRes').addEventListener('click',e=>{const b=e.target.closest('[data-copy]');
 $('#bFile').addEventListener('click',()=>$('#file').click());
 $('#file').addEventListener('change',async()=>{const f=$('#file').files[0];if(!f)return;setLive(false);stopCamera();
   img.src=URL.createObjectURL(f);await img.decode().catch(()=>{});img.style.display='block';vid.style.display='none';$('#hint').hidden=true;S.src='img';S.last=null;clearOverlay();openSheet(false);
-  if(S.ready)analyse();else status('Photo loaded — model still loading…','busy')});
+  if(engineReady())analyse();else status('Photo loaded — model still loading…','busy')});
 $('#bClear').addEventListener('click',async()=>{try{await caches.delete(CACHE);status('Cache cleared — reload to re-download','ok')}catch(e){status('No cache to clear','bad')}});
 addEventListener('resize',draw);vid.addEventListener('loadedmetadata',draw);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.live&&S.wake===null&&navigator.wakeLock)navigator.wakeLock.request('screen').then(l=>S.wake=l).catch(()=>{})});
-$('#about').textContent='Engine: Cactus 4.0.0 (WASM). Model: Mirage, Apache-2.0, from Hugging Face at a pinned revision, SHA-256 verified. '+(embedded('cact')?'This copy has the engine and weights embedded and runs offline.':'Downloaded once (~25 MB), then cached on this device.');
+function updateAbout(){$('#about').textContent=(S.engine==='native'?'Engine: Cactus 4.0.0 native (android-arm64) via mirage-serve on 127.0.0.1:8787. ':'Engine: Cactus 4.0.0 (WASM, in this browser). ')+'Model: Mirage, Apache-2.0, pinned Hugging Face revision, SHA-256 verified. '+(embedded('cact')?'This copy has the engine and weights embedded and runs offline.':'Browser engine downloads ~25 MB once, then runs from cache.')}
+$('#oEngine').addEventListener('change',()=>{S.engine='wasm';initEngine()});
+$('#bReconnect').addEventListener('click',async e=>{const b=e.currentTarget;b.disabled=true;if(await probeNative())useNative();else{status('Native engine not reachable on port 8787','bad');if($('#oEngine').value!=='native')ensureWasm()}b.disabled=false});
+$('#bSetup').addEventListener('click',e=>copy('curl -fsSL https://platonik93.github.io/mirage-cam/native/setup-termux.sh | bash',e.currentTarget));
+updateAbout();
 
 window.Mirage={S,analyse,draw,loadEngine};
 loadSettings();
 if(!window.isSecureContext)status('Open over HTTPS (or localhost) — the camera needs it','bad');
-loadEngine().catch(e=>{status(e.message,'bad');progress(null)});
+initEngine();
 }
 </script>
 </body>
