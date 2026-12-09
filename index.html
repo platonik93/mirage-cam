@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0d0c">
+<title>Mirage Cam</title>
+<style>
+/* VOICE: a camera app — quiet chrome, the picture is everything.
+   IDEA: a viewfinder with a field-notebook sheet under it.
+   PICTURE: the live camera feed, full-bleed, with Mirage's boxes and masks drawn on it.
+   COLOUR and TYPE: near-black glass, one signal lime accent; system sans for offline use.
+   LAYOUT: viewfinder fills the screen; controls on a bottom rail; results slide up as a sheet. */
+:root{--bg:#0b0d0c;--glass:rgba(16,19,18,.78);--line:rgba(255,255,255,.12);--ink:#eef2ef;--dim:#9aa5a0;--acc:#c6f432;--err:#ff6b5b;
+--sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+button,select,input,textarea{font:inherit;color:inherit}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#stage{position:fixed;inset:0;background:#000;touch-action:manipulation}
+#vid,#img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#img{object-fit:contain;display:none}
+#vid.mirror{transform:scaleX(-1)}
+#ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#top{position:fixed;top:calc(var(--sat) + 10px);left:12px;right:12px;display:flex;gap:8px;align-items:center;justify-content:space-between;z-index:5}
+.pill{background:var(--glass);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:999px;padding:8px 14px;font-size:13px;display:flex;gap:8px;align-items:center;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dim);flex:none}
+.dot.ok{background:var(--acc)}.dot.busy{background:#ffd23f;animation:pulse 1s infinite}.dot.bad{background:var(--err)}
+@keyframes pulse{50%{opacity:.35}}
+.bar{height:3px;width:70px;background:var(--line);border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--acc)}
+#hint{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:var(--dim)}
+#hint b{display:block;color:var(--ink);font-size:24px;line-height:1.1;margin-bottom:8px;font-weight:650}
+</style>
+<div id="stage">
+  <video id="vid" playsinline muted autoplay></video>
+  <img id="img" alt="Uploaded photo">
+  <div id="hint"><div><b>Mirage on your phone</b>Start a camera or open a photo. Everything runs in this browser — no frames leave the device.</div></div>
+  <canvas id="ov"></canvas>
+</div>
+<div id="top">
+  <div class="pill" id="st"><span class="dot" id="sd"></span><span id="stt">Starting…</span><span class="bar" id="pb" hidden><i id="pbi"></i></span></div>
+  <div class="pill" id="perf" hidden></div>
+</div>
+
+<style>
+#rail{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(var(--sab) + 14px);display:flex;align-items:center;justify-content:space-between;gap:10px;z-index:6;background:linear-gradient(transparent,rgba(0,0,0,.65) 40%)}
+.ib{width:48px;height:48px;border-radius:50%;border:1px solid var(--line);background:var(--glass);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);display:grid;place-items:center;cursor:pointer;flex:none}
+.ib svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ib[aria-pressed=true]{background:var(--acc);color:#111;border-color:var(--acc)}
+.ib:disabled{opacity:.35}
+#shut{width:74px;height:74px;border-radius:50%;border:4px solid var(--ink);background:transparent;padding:5px;cursor:pointer;flex:none}
+#shut i{display:block;width:100%;height:100%;border-radius:50%;background:var(--ink);transition:transform .15s,border-radius .2s,background .2s}
+#shut:active i{transform:scale(.9)}
+#shut.live i{background:var(--acc);border-radius:14px;transform:scale(.6)}
+.grp{display:flex;gap:10px}
+.mode{display:flex;background:var(--glass);border:1px solid var(--line);border-radius:999px;padding:3px;position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--sab) + 104px);z-index:6}
+.mode button{border:0;background:none;padding:7px 14px;border-radius:999px;font-size:13px;cursor:pointer;min-height:34px}
+.mode button[aria-pressed=true]{background:var(--ink);color:#111;font-weight:600}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+</style>
+<div class="mode" role="group" aria-label="Capture mode">
+  <button id="mSnap" aria-pressed="true">Snap</button><button id="mLive" aria-pressed="false">Live</button>
+</div>
+<div id="rail">
+  <div class="grp">
+    <button class="ib" id="bFlip" title="Front / back camera" aria-label="Switch front or back camera"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><path d="M15 13a3 3 0 1 1-1-2.2M15 9.5V11h-1.5"/></svg></button>
+    <button class="ib" id="bLens" title="Back lens" aria-label="Next back lens" disabled><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/></svg></button>
+  </div>
+  <button id="shut" aria-label="Analyse frame"><i></i></button>
+  <div class="grp">
+    <button class="ib" id="bTorch" title="Torch" aria-label="Torch" aria-pressed="false" disabled><svg viewBox="0 0 24 24"><path d="M13 2 5 14h6l-1 8 8-12h-6z"/></svg></button>
+    <button class="ib" id="bSheet" title="Results and settings" aria-label="Results and settings" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+  </div>
+</div>
+
+<style>
+#sheet{position:fixed;left:0;right:0;bottom:0;max-height:78vh;z-index:9;background:#121514;border-top:1px solid var(--line);border-radius:20px 20px 0 0;transform:translateY(105%);transition:transform .28s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column;padding-bottom:var(--sab)}
+#sheet.open{transform:none}
+.sh{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)}
+.tabs{display:flex;gap:4px;flex:1}
+.tabs button{border:0;background:none;padding:10px 12px;border-radius:10px;cursor:pointer;color:var(--dim);min-height:44px}
+.tabs button[aria-selected=true]{color:var(--ink);background:rgba(255,255,255,.07);font-weight:600}
+.body{overflow:auto;padding:14px 16px 22px;-webkit-overflow-scrolling:touch}
+h3{font-size:12px;color:var(--dim);font-weight:600;margin:16px 0 8px}h3:first-child{margin-top:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--line);border-radius:8px;padding:4px 9px;font-size:13px}.chip span{color:var(--dim)}
+.obj{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:10px;align-items:start;padding:8px 0;border-bottom:1px solid var(--line)}
+.sw{width:12px;height:12px;border-radius:3px;margin-top:4px}
+.obj small{display:block;color:var(--dim)}
+.num{font-variant-numeric:tabular-nums;color:var(--dim);white-space:nowrap}
+.ocr{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.ocr b{font-weight:600;overflow-wrap:anywhere}
+.why{color:var(--dim);font-size:14px}
+.empty{color:var(--dim);padding:20px 0}
+pre{background:#0a0c0b;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:12px;max-height:40vh;overflow:auto;white-space:pre-wrap;word-break:break-all}
+.btn{border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:10px;padding:8px 14px;min-height:40px;cursor:pointer}
+.btn.pri{background:var(--acc);color:#111;border-color:var(--acc);font-weight:600}
+label.row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);min-height:48px}
+label.row small{display:block;color:var(--dim);font-size:12px}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc);flex:none}
+input[type=range]{width:46%;accent-color:var(--acc)}
+select,input[type=text],textarea{background:#0a0c0b;border:1px solid var(--line);border-radius:10px;padding:9px 10px;font-size:16px}
+input[type=text]{width:55%}textarea{width:100%;min-height:110px;font:12px/1.4 ui-monospace,Menlo,monospace}
+.note{font-size:12px;color:var(--dim);margin-top:14px}
+</style>
+<section id="sheet" aria-label="Results and settings">
+  <div class="sh">
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" data-t="res">Results</button>
+      <button role="tab" aria-selected="false" data-t="set">Settings</button>
+      <button role="tab" aria-selected="false" data-t="raw">JSON</button>
+    </div>
+    <button class="btn" id="bClose" aria-label="Close panel">Close</button>
+  </div>
+  <div class="body" id="tRes"><div class="empty">No analysis yet. Tap the shutter.</div></div>
+  <div class="body" id="tSet" hidden>
+    <h3>Sections</h3>
+    <label class="row">Scene<input type="checkbox" data-sec="scene" checked></label>
+    <label class="row">Objects<input type="checkbox" data-sec="objects" checked></label>
+    <label class="row">Text (OCR)<input type="checkbox" data-sec="text" checked></label>
+    <label class="row">Relations<input type="checkbox" data-sec="relations" checked></label>
+    <label class="row"><span>Reasoning<small>Short trace; can contain inferred errors</small></span><input type="checkbox" data-sec="reasoning" checked></label>
+    <h3>Detail</h3>
+    <label class="row"><span>Masks<small>Segmentation outlines; slower to draw</small></span><input type="checkbox" id="oMask" checked></label>
+    <label class="row"><span>Attributes<small>Colour, material, state per object</small></span><input type="checkbox" id="oDesc" checked></label>
+    <label class="row"><span>Min confidence <b id="confV">0.30</b></span><input type="range" id="oConf" min="0" max="0.9" step="0.05" value="0.3"></label>
+    <label class="row"><span>Language</span><select id="oLang"><option value="en">English</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option><option value="it">Italiano</option><option value="nl">Nederlands</option><option value="pl">Polski</option></select></label>
+    <label class="row"><span>Label vocabulary<small>Comma-separated, steers names</small></span><input type="text" id="oKw" placeholder="car, person, sign" autocomplete="off"></label>
+    <label class="row"><span>Analysis size<small>Longest side sent to Mirage</small></span><select id="oSize"><option>384</option><option selected>512</option><option>768</option></select></label>
+    <label class="row"><span>Live pause<small>Rest between live frames</small></span><select id="oGap"><option value="0">None</option><option value="500">0.5 s</option><option value="1500">1.5 s</option><option value="4000">4 s</option></select></label>
+    <h3>Advanced</h3>
+    <label class="row"><span>Use custom options JSON</span><input type="checkbox" id="oCustom"></label>
+    <textarea id="oJson" spellcheck="false" aria-label="Options JSON"></textarea>
+    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn" id="bFile">Open photo…</button><button class="btn" id="bClear">Clear cached model</button></div>
+    <input type="file" id="file" accept="image/*" hidden>
+    <p class="note" id="about"></p>
+  </div>
+  <div class="body" id="tRaw" hidden><div style="margin-bottom:10px"><button class="btn pri" id="bCopy">Copy JSON</button></div><pre id="raw">—</pre></div>
+</section>
+
+<script type="text/plain" id="wsrc">
+let eng=null,out=0;const CAP=16*1024*1024;
+onmessage=({data})=>{
+  if(data.type==='init'){try{
+    (0,eval)(data.js);
+    createCactus({wasmBinary:new Uint8Array(data.wasm)}).then(e=>{
+      eng=e;const b=new Uint8Array(data.cact);const p=eng._malloc(b.length);
+      if(!p)throw new Error('Not enough memory for the model');
+      eng.HEAPU8.set(b,p);
+      if(eng._cactus_load(p,BigInt(b.length))<0){eng._free(p);throw new Error('Model could not be loaded: '+eng.UTF8ToString(eng.ccall('cactus_last_error','number',[],[])))}
+      out=eng._malloc(CAP);postMessage({type:'ready'});
+    }).catch(e=>postMessage({type:'fatal',message:String(e&&e.message||e)}));
+  }catch(e){postMessage({type:'fatal',message:String(e&&e.message||e)})}return}
+  if(data.type==='describe'){
+    const {id,rgb,width,height,options,language,keywords}=data;let ip=0;
+    try{
+      ip=eng._malloc(rgb.byteLength);if(!ip)throw new Error('Not enough memory for the frame');
+      eng.HEAPU8.set(new Uint8Array(rgb),ip);const t=performance.now();
+      const code=eng.ccall('cactus_describe','number',['number','number','number','string','string','string','number','number'],[ip,width,height,options,language||'en',keywords||'',out,CAP]);
+      const ms=performance.now()-t;
+      if(code<0)throw new Error(eng.UTF8ToString(eng.ccall('cactus_last_error','number',[],[]))||'Analysis failed');
+      postMessage({type:'result',id,ms,result:JSON.parse(eng.UTF8ToString(out))});
+    }catch(e){postMessage({type:'error',id,message:String(e&&e.message||e)})}
+    finally{if(ip)eng._free(ip)}
+  }
+};
+</script>
+<!--MIRAGE_EMBED-->
+<script>
+{
+const ENGINE='https://huggingface.co/Cactus-Compute/cactus/resolve/1a028f5a3972b67dd8d8752f882113d475e7ec4c/releases/4.0.0/wasm';
+const MODEL='https://huggingface.co/Cactus-Compute/mirage/resolve/76c1e9e53381aca8fc3843c636216c96ff220122/mirage.cact';
+const ASSETS=[
+  {key:'js',url:ENGINE+'/cactus.js',sha:'bb61bcf0c48712bfb9cd0ade8f0748889dfde9944ac308220f42afbc605f82bc'},
+  {key:'wasm',url:ENGINE+'/cactus.wasm',sha:'4198b30795ded7739fe6c9e80bf26d5a844767c081574d40c8dc0487cde8b4b6'},
+  {key:'cact',url:MODEL,sha:'4249a0f7515272ff76b9414bec17d7e7daf84b15b66c7fb4f17fce1e66f9f237'}];
+const CACHE='mirage-cam-v1';
+const $=s=>document.querySelector(s);
+const vid=$('#vid'),img=$('#img'),ov=$('#ov'),ctx=ov.getContext('2d');
+const S={worker:null,ready:false,busy:false,live:false,facing:'environment',stream:null,devices:[],lensIdx:0,torch:false,src:null,last:null,lastAt:0,frameMirror:false,seq:0,wake:null,frozen:false};
+
+/* ---------- status ---------- */
+function status(text,kind){$('#stt').textContent=text;$('#sd').className='dot '+(kind||'')}
+function progress(f){const pb=$('#pb');if(f==null){pb.hidden=true;return}pb.hidden=false;$('#pbi').style.width=Math.round(f*100)+'%'}
+function esc(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function sha256(buf){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',buf))].map(b=>b.toString(16).padStart(2,'0')).join('')}
+
+/* ---------- settings ---------- */
+const store={get(k,d){try{const v=localStorage.getItem('mc:'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('mc:'+k,JSON.stringify(v))}catch(e){}}};
+function buildOptions(){
+  if($('#oCustom').checked){try{JSON.parse($('#oJson').value);return $('#oJson').value}catch(e){status('Custom JSON is invalid — using controls','bad')}}
+  const sections=[...document.querySelectorAll('[data-sec]')].filter(c=>c.checked).map(c=>c.dataset.sec);
+  const fields=['bbox','score'];if($('#oDesc').checked)fields.push('description');if($('#oMask').checked)fields.push('mask');
+  const o={sections,fields,conf:+$('#oConf').value,text_conf:+$('#oConf').value};if(fields.includes('mask'))o.mask_format='polygons';
+  return JSON.stringify(o);
+}
+function syncJson(){if(!$('#oCustom').checked)$('#oJson').value=JSON.stringify(JSON.parse(buildOptions()),null,1)}
+function saveSettings(){
+  const s={sec:[...document.querySelectorAll('[data-sec]')].map(c=>c.checked),mask:$('#oMask').checked,desc:$('#oDesc').checked,conf:$('#oConf').value,lang:$('#oLang').value,kw:$('#oKw').value,size:$('#oSize').value,gap:$('#oGap').value,custom:$('#oCustom').checked,json:$('#oJson').value};
+  store.set('settings',s);$('#confV').textContent=(+$('#oConf').value).toFixed(2);syncJson();
+}
+function loadSettings(){
+  const s=store.get('settings',null);if(s){
+    document.querySelectorAll('[data-sec]').forEach((c,i)=>{if(s.sec&&i in s.sec)c.checked=s.sec[i]});
+    $('#oMask').checked=!!s.mask;$('#oDesc').checked=s.desc!==false;$('#oConf').value=s.conf||0.3;$('#oLang').value=s.lang||'en';
+    $('#oKw').value=s.kw||'';$('#oSize').value=s.size||'512';$('#oGap').value=s.gap||'0';$('#oCustom').checked=!!s.custom;$('#oJson').value=s.json||'';
+  }
+  $('#confV').textContent=(+$('#oConf').value).toFixed(2);syncJson();
+}
+
+/* ---------- engine ---------- */
+function embedded(key){const el=document.getElementById('mirage-embed-'+key);return el?el.textContent.trim():null}
+async function fetchAsset(a,onBytes){
+  const emb=embedded(a.key);
+  if(emb){const r=await fetch('data:application/octet-stream;base64,'+emb);return r.arrayBuffer()}
+  let cache=null;try{cache=await caches.open(CACHE);const hit=await cache.match(a.url);if(hit){const b=await hit.arrayBuffer();onBytes(b.byteLength,b.byteLength);return b}}catch(e){cache=null}
+  const res=await fetch(a.url);if(!res.ok)throw new Error('Download failed ('+res.status+') for '+a.key);
+  const total=+res.headers.get('Content-Length')||0;const rd=res.body.getReader();const parts=[];let got=0;
+  for(;;){const {done,value}=await rd.read();if(done)break;parts.push(value);got+=value.length;onBytes(got,total)}
+  const buf=new Uint8Array(got);let o=0;for(const p of parts){buf.set(p,o);o+=p.length}
+  if(await sha256(buf.buffer)!==a.sha)throw new Error('Checksum mismatch for '+a.key+' — refusing to run it');
+  if(cache){try{await cache.put(a.url,new Response(buf.slice().buffer))}catch(e){}}
+  return buf.buffer;
+}
+async function loadEngine(){
+  status('Loading Mirage…','busy');progress(0);
+  const got={},tot={js:900e3,wasm:2e6,cact:21611043};
+  const tick=()=>{const g=Object.values(got).reduce((a,b)=>a+b,0),t=Object.values(tot).reduce((a,b)=>a+b,0);progress(Math.min(1,g/t));$('#stt').textContent='Loading Mirage · '+(g/1e6).toFixed(1)+' / '+(t/1e6).toFixed(1)+' MB'};
+  const bufs=await Promise.all(ASSETS.map(a=>fetchAsset(a,(g,t)=>{got[a.key]=g;if(t)tot[a.key]=t;tick()})));
+  const js=new TextDecoder().decode(bufs[0]);
+  status('Starting engine…','busy');progress(null);
+  const w=new Worker(URL.createObjectURL(new Blob([$('#wsrc').textContent],{type:'text/javascript'})));
+  await new Promise((res,rej)=>{w.onmessage=({data})=>{if(data.type==='ready')res();else if(data.type==='fatal')rej(new Error(data.message))};w.onerror=e=>rej(new Error(e.message||'Worker failed'));
+    w.postMessage({type:'init',js,wasm:bufs[1],cact:bufs[2]},[bufs[1],bufs[2]])});
+  w.onmessage=onWorker;S.worker=w;S.ready=true;status(S.stream?'Ready':'Ready — start a camera','ok');
+}
+
+/* ---------- camera ---------- */
+async function startCamera(){
+  stopCamera();img.style.display='none';vid.style.display='';$('#hint').hidden=true;S.src='cam';S.frozen=false;
+  const back=S.devices.filter(d=>d.facing==='back');
+  const video={width:{ideal:1280},height:{ideal:960}};
+  if(S.facing==='environment'&&back.length>1)video.deviceId={exact:back[S.lensIdx%back.length].id};else video.facingMode={ideal:S.facing};
+  try{S.stream=await navigator.mediaDevices.getUserMedia({audio:false,video})}
+  catch(e){status(e.name==='NotAllowedError'?'Camera permission denied':'Camera unavailable: '+e.message,'bad');$('#hint').hidden=false;return}
+  vid.srcObject=S.stream;await vid.play().catch(()=>{});
+  const tr=S.stream.getVideoTracks()[0],st=tr.getSettings();
+  S.frameMirror=(st.facingMode||S.facing)==='user';vid.classList.toggle('mirror',S.frameMirror);
+  await listDevices();
+  const caps=tr.getCapabilities?tr.getCapabilities():{};$('#bTorch').disabled=!caps.torch;S.torch=false;$('#bTorch').setAttribute('aria-pressed','false');
+  $('#bLens').disabled=!(S.facing==='environment'&&S.devices.filter(d=>d.facing==='back').length>1);
+  clearOverlay();if(S.ready)status('Ready','ok');
+}
+function stopCamera(){if(S.stream){S.stream.getTracks().forEach(t=>t.stop());S.stream=null}}
+async function listDevices(){
+  try{const all=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+    S.devices=all.map(d=>({id:d.deviceId,label:d.label,facing:/front|user|selfie/i.test(d.label)?'front':'back'}));}catch(e){S.devices=[]}
+}
+
+/* ---------- frames ---------- */
+const grab=document.createElement('canvas'),gctx=grab.getContext('2d',{willReadFrequently:true});
+function frameFrom(el){
+  const w0=el.videoWidth||el.naturalWidth,h0=el.videoHeight||el.naturalHeight;if(!w0||!h0)return null;
+  const max=+$('#oSize').value,k=Math.min(1,max/Math.max(w0,h0));const w=Math.round(w0*k),h=Math.round(h0*k);
+  grab.width=w;grab.height=h;gctx.drawImage(el,0,0,w,h);const d=gctx.getImageData(0,0,w,h).data;
+  const rgb=new Uint8Array(w*h*3);for(let i=0,j=0;i<d.length;i+=4){rgb[j++]=d[i];rgb[j++]=d[i+1];rgb[j++]=d[i+2]}
+  return {rgb,width:w,height:h};
+}
+function analyse(){
+  if(!S.ready||S.busy)return;const el=S.src==='img'?img:vid;const f=frameFrom(el);if(!f){status('No frame yet','bad');return}
+  S.busy=true;S.seq++;status(S.live?'Live · analysing…':'Analysing…','busy');
+  S.worker.postMessage({type:'describe',id:S.seq,rgb:f.rgb.buffer,width:f.width,height:f.height,options:buildOptions(),language:$('#oLang').value,keywords:$('#oKw').value.trim()},[f.rgb.buffer]);
+}
+function onWorker({data}){
+  S.busy=false;
+  if(data.type==='error'){status(data.message,'bad');if(S.live)setTimeout(loop,1500);return}
+  if(data.type!=='result')return;
+  S.last=data.result;S.lastAt=performance.now();
+  $('#perf').hidden=false;$('#perf').textContent=Math.round(data.ms)+' ms';
+  status(S.live?'Live':(S.src==='cam'?'Frozen — tap shutter to resume':'Done'),'ok');
+  draw();renderResults();
+  if(S.live)setTimeout(loop,+$('#oGap').value);
+}
+function loop(){if(!S.live)return;if(document.hidden||!S.stream){setTimeout(loop,500);return}analyse()}
+
+/* ---------- overlay ---------- */
+const hue=id=>(id*67+80)%360,col=(id,a)=>'hsla('+hue(id)+',95%,62%,'+a+')';
+function mapper(){
+  const el=S.src==='img'?img:vid,cw=ov.clientWidth,ch=ov.clientHeight,w=el.videoWidth||el.naturalWidth,h=el.videoHeight||el.naturalHeight;
+  if(!w||!h)return null;const fit=S.src==='img'?Math.min(cw/w,ch/h):Math.max(cw/w,ch/h);
+  const dw=w*fit,dh=h*fit,dx=(cw-dw)/2,dy=(ch-dh)/2,mir=S.src==='cam'&&S.frameMirror;
+  return (x,y)=>[mir?cw-(dx+x/1000*dw):dx+x/1000*dw,dy+y/1000*dh];
+}
+function clearOverlay(){const r=devicePixelRatio||1;ov.width=ov.clientWidth*r;ov.height=ov.clientHeight*r;ctx.setTransform(r,0,0,r,0,0);ctx.clearRect(0,0,ov.width,ov.height)}
+function label(x,y,text,c){ctx.font='600 13px system-ui,sans-serif';const w=ctx.measureText(text).width+12;const cw=ov.clientWidth;x=Math.max(2,Math.min(x,cw-w-2));y=Math.max(22,y);
+  ctx.fillStyle=c;ctx.beginPath();ctx.roundRect(x,y-20,w,20,5);ctx.fill();ctx.fillStyle='#0b0d0c';ctx.fillText(text,x+6,y-6)}
+function draw(){
+  clearOverlay();const r=S.last,m=mapper();if(!r||!m)return;
+  const box=b=>{const a=m(b[0],b[1]),c=m(b[2],b[3]);return [Math.min(a[0],c[0]),Math.min(a[1],c[1]),Math.abs(c[0]-a[0]),Math.abs(c[1]-a[1])]};
+  for(const o of r.objects||[]){
+    const id=o.id||1;
+    if(Array.isArray(o.mask))for(const poly of o.mask){if(!Array.isArray(poly)||poly.length<6)continue;ctx.beginPath();
+      for(let i=0;i<poly.length;i+=2){const p=m(poly[i],poly[i+1]);i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1])}
+      ctx.closePath();ctx.fillStyle=col(id,.22);ctx.fill();ctx.strokeStyle=col(id,.9);ctx.lineWidth=1.5;ctx.stroke()}
+    if(Array.isArray(o.bbox)){const [x,y,w,h]=box(o.bbox);ctx.strokeStyle=col(id,1);ctx.lineWidth=2.5;ctx.beginPath();ctx.roundRect(x,y,w,h,6);ctx.stroke();
+      label(x,y,o.name+(o.score!=null?' '+Math.round(o.score*100)+'%':''),col(id,1))}
+  }
+  for(const t of r.text||[]){if(!Array.isArray(t.bbox))continue;const [x,y,w,h]=box(t.bbox);ctx.setLineDash([6,4]);ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.strokeRect(x,y,w,h);ctx.setLineDash([]);label(x,y+h+22,'“'+t.string+'”','#ffffff')}
+}
+
+/* ---------- results ---------- */
+function attrs(d){return d&&typeof d==='object'?Object.entries(d).map(([k,v])=>esc(k)+': '+esc(v)).join(' · '):''}
+function renderResults(){
+  const r=S.last||{},byId={};(r.objects||[]).forEach(o=>{byId[o.id]=byId[o.id]||o.name});let h='';
+  if(r.scene)h+='<h3>Scene</h3><div class="chips">'+Object.entries(r.scene).map(([k,v])=>'<span class="chip"><span>'+esc(k.replace(/_/g,' '))+'</span> '+esc(v)+'</span>').join('')+'</div>';
+  if(r.objects)h+='<h3>Objects · '+r.objects.length+'</h3>'+(r.objects.length?r.objects.map(o=>'<div class="obj"><span class="sw" style="background:'+col(o.id||1,1)+'"></span><div>'+esc(o.name)+(o.description?'<small>'+attrs(o.description)+'</small>':'')+'</div><span class="num">'+(o.score!=null?Math.round(o.score*100)+'%':'')+'</span></div>').join(''):'<div class="empty">Nothing above the confidence threshold.</div>');
+  if(r.text)h+='<h3>Text · '+r.text.length+'</h3>'+(r.text.length?r.text.map((t,i)=>'<div class="ocr"><b>'+esc(t.string)+'</b><button class="btn" data-copy="'+i+'">Copy</button></div>').join(''):'<div class="empty">No text found.</div>');
+  if(r.relations&&r.relations.length)h+='<h3>Relations</h3>'+r.relations.map(x=>'<div class="ocr"><span>'+esc(byId[x.subject]||'#'+x.subject)+' <span class="num">'+esc(String(x.predicate).replace(/_/g,' '))+'</span> '+esc(byId[x.object]||'#'+x.object)+'</span></div>').join('');
+  if(r.reasoning)h+='<h3>Reasoning</h3><p class="why">'+esc(r.reasoning)+'</p>';
+  $('#tRes').innerHTML=h||'<div class="empty">No analysis yet. Tap the shutter.</div>';
+  $('#raw').textContent=JSON.stringify(r,null,1);
+}
+
+/* ---------- UI wiring ---------- */
+function setLive(on){
+  S.live=on;$('#mLive').setAttribute('aria-pressed',on);$('#mSnap').setAttribute('aria-pressed',!on);$('#shut').classList.toggle('live',on);
+  $('#shut').setAttribute('aria-label',on?'Stop live analysis':'Analyse frame');
+  if(on){if(S.src!=='cam'||!S.stream){startCamera().then(()=>{if(S.live)loop()})}else{vid.play();S.frozen=false;loop()}
+    try{navigator.wakeLock&&navigator.wakeLock.request('screen').then(l=>S.wake=l).catch(()=>{})}catch(e){}}
+  else{try{S.wake&&S.wake.release()}catch(e){}S.wake=null;if(S.ready)status('Ready','ok')}
+}
+$('#shut').addEventListener('click',async()=>{
+  if(S.live){setLive(false);return}
+  if(!S.stream&&S.src!=='img'){await startCamera();return}
+  if(S.src==='cam'&&S.frozen){vid.play();S.frozen=false;S.last=null;clearOverlay();status('Ready','ok');return}
+  if(!S.ready){status('Model still loading…','busy');return}
+  if(S.src==='cam'){vid.pause();S.frozen=true}
+  analyse();
+});
+$('#mLive').addEventListener('click',()=>setLive(true));
+$('#mSnap').addEventListener('click',()=>setLive(false));
+$('#bFlip').addEventListener('click',()=>{S.facing=S.facing==='environment'?'user':'environment';S.lensIdx=0;S.last=null;startCamera()});
+$('#bLens').addEventListener('click',()=>{S.lensIdx++;S.last=null;startCamera().then(()=>{const b=S.devices.filter(d=>d.facing==='back');status('Lens '+(S.lensIdx%b.length+1)+' of '+b.length,'ok')})});
+$('#bTorch').addEventListener('click',async()=>{const t=S.stream&&S.stream.getVideoTracks()[0];if(!t)return;S.torch=!S.torch;
+  try{await t.applyConstraints({advanced:[{torch:S.torch}]});$('#bTorch').setAttribute('aria-pressed',S.torch)}catch(e){S.torch=false;status('Torch not available on this lens','bad')}});
+const sheet=$('#sheet');function openSheet(on){sheet.classList.toggle('open',on);$('#bSheet').setAttribute('aria-expanded',on)}
+$('#bSheet').addEventListener('click',()=>openSheet(!sheet.classList.contains('open')));$('#bClose').addEventListener('click',()=>openSheet(false));
+document.querySelectorAll('.tabs button').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));
+  $('#tRes').hidden=b.dataset.t!=='res';$('#tSet').hidden=b.dataset.t!=='set';$('#tRaw').hidden=b.dataset.t!=='raw'}));
+$('#tSet').addEventListener('input',e=>{if(e.target.id!=='oJson')saveSettings();else store.set('settings',{...store.get('settings',{}),json:e.target.value})});
+$('#oCustom').addEventListener('change',()=>{if($('#oCustom').checked&&!$('#oJson').value.trim())$('#oJson').value=buildOptions()});
+async function copy(text,btn){try{await navigator.clipboard.writeText(text);const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=o,1200)}catch(e){status('Copy blocked by the browser','bad')}}
+$('#bCopy').addEventListener('click',e=>copy(JSON.stringify(S.last||{},null,1),e.currentTarget));
+$('#tRes').addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(b&&S.last)copy(S.last.text[+b.dataset.copy].string,b)});
+$('#bFile').addEventListener('click',()=>$('#file').click());
+$('#file').addEventListener('change',async()=>{const f=$('#file').files[0];if(!f)return;setLive(false);stopCamera();
+  img.src=URL.createObjectURL(f);await img.decode().catch(()=>{});img.style.display='block';vid.style.display='none';$('#hint').hidden=true;S.src='img';S.last=null;clearOverlay();openSheet(false);
+  if(S.ready)analyse();else status('Photo loaded — model still loading…','busy')});
+$('#bClear').addEventListener('click',async()=>{try{await caches.delete(CACHE);status('Cache cleared — reload to re-download','ok')}catch(e){status('No cache to clear','bad')}});
+addEventListener('resize',draw);vid.addEventListener('loadedmetadata',draw);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.live&&S.wake===null&&navigator.wakeLock)navigator.wakeLock.request('screen').then(l=>S.wake=l).catch(()=>{})});
+$('#about').textContent='Engine: Cactus 4.0.0 (WASM). Model: Mirage, Apache-2.0, from Hugging Face at a pinned revision, SHA-256 verified. '+(embedded('cact')?'This copy has the engine and weights embedded and runs offline.':'Downloaded once (~25 MB), then cached on this device.');
+
+window.Mirage={S,analyse,draw,loadEngine};
+loadSettings();
+if(!window.isSecureContext)status('Open over HTTPS (or localhost) — the camera needs it','bad');
+loadEngine().catch(e=>{status(e.message,'bad');progress(null)});
+}
+</script>
+</body>
+</html>
