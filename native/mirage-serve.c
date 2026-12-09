@@ -26,8 +26,9 @@
 #include <unistd.h>
 #include "cactus.h"
 
-/* Part of the Cactus 4 ABI (the Python wrapper binds it); 0 = automatic thread count. */
-void cactus_set_threads(int threads);
+/* Newer engines export this (0 = automatic); the v4.0.0 android-arm64 build does not.
+   Weak, so it links either way and is called only when present. */
+void cactus_set_threads(int threads) __attribute__((weak));
 
 #define OUT_CAP (16 * 1024 * 1024)
 #define HDR_MAX 32768
@@ -191,7 +192,8 @@ int main(int argc, char **argv) {
     fclose(f);
     double t0 = now_ms();
     if (cactus_load(w, (unsigned long long)n) < 0) { fprintf(stderr, "cactus_load failed: %s\n", cactus_last_error()); return 1; }
-    cactus_set_threads(threads);
+    if (cactus_set_threads) cactus_set_threads(threads);
+    else if (threads) fprintf(stderr, "note: this engine build has no thread control; using its default\n");
     if (!(cactus_models() & 4)) { fprintf(stderr, "%s is not a Mirage vision model\n", argv[1]); return 1; }
     out_buf = malloc(OUT_CAP);
     if (!out_buf) { fprintf(stderr, "out of memory\n"); return 1; }

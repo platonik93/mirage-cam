@@ -19,7 +19,7 @@ The browser build runs Cactus's WASM engine on one CPU thread (~2–3 s/frame). 
 2. In Termux: `curl -fsSL https://platonik93.github.io/mirage-cam/native/setup-termux.sh | bash`
 3. Leave Termux running, open the page in Chrome, allow the "apps on this device" prompt. The badge shows **Native**.
 
-Next time: `~/mirage-native/run.sh`. Optional: `THREADS=4 ~/mirage-native/run.sh`.
+Next time: `~/mirage-native/run.sh`. (`THREADS=n` is honoured only by engine builds that export `cactus_set_threads`; v4.0.0 for Android does not.)
 
 The script installs clang, downloads `libcactus.a` + `cactus.h` (Cactus v4.0.0, pinned revision, checked against Cactus's `manifest.json`) and `mirage.cact` (SHA-256 checked), scans the library for NPU code paths and prints what it finds, then builds `native/mirage-serve.c`, a ~200-line server bound to 127.0.0.1 only.
 
