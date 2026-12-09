@@ -79,6 +79,7 @@ button,select,input,textarea{font:inherit;color:inherit}
 </div>
 
 <style>
+#bench table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}#bench td,#bench th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left}#bench td.n,#bench th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 #sheet{position:fixed;left:0;right:0;bottom:0;max-height:78vh;z-index:9;background:#121514;border-top:1px solid var(--line);border-radius:20px 20px 0 0;transform:translateY(105%);transition:transform .28s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column;padding-bottom:var(--sab)}
 #sheet.open{transform:none}
 .sh{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)}
@@ -121,7 +122,8 @@ input[type=text]{width:55%}textarea{width:100%;min-height:110px;font:12px/1.4 ui
   <div class="body" id="tSet" hidden>
     <h3>Engine</h3>
     <label class="row"><span>Run Mirage on<small id="engNote">Native needs mirage-serve running in Termux</small></span><select id="oEngine"><option value="auto">Auto (native if running)</option><option value="native">Native only</option><option value="wasm">Browser only</option></select></label>
-    <div style="display:flex;gap:8px;margin:10px 0 4px;flex-wrap:wrap"><button class="btn" id="bReconnect">Reconnect native engine</button><button class="btn" id="bSetup">Copy Termux setup command</button></div>
+    <div style="display:flex;gap:8px;margin:10px 0 4px;flex-wrap:wrap"><button class="btn" id="bReconnect">Reconnect native engine</button><button class="btn" id="bSetup">Copy Termux setup command</button><button class="btn pri" id="bBench">Speed test</button></div>
+    <div id="bench" class="note" hidden></div>
     <h3>Sections</h3>
     <label class="row">Scene<input type="checkbox" data-sec="scene" checked></label>
     <label class="row">Objects<input type="checkbox" data-sec="objects" checked></label>
@@ -406,6 +408,26 @@ $('#file').addEventListener('change',async()=>{const f=$('#file').files[0];if(!f
 $('#bClear').addEventListener('click',async()=>{try{await caches.delete(CACHE);status('Cache cleared — reload to re-download','ok')}catch(e){status('No cache to clear','bad')}});
 addEventListener('resize',draw);vid.addEventListener('loadedmetadata',draw);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.live&&S.wake===null&&navigator.wakeLock)navigator.wakeLock.request('screen').then(l=>S.wake=l).catch(()=>{})});
+/* Speed test: same frame, leaner and leaner requests, 3 runs each, median engine time. */
+async function bench(){
+  const out=$('#bench'),btn=$('#bBench');if(S.busy||!engineReady()){status('Engine busy or still loading','bad');return}
+  const el=S.src==='img'?img:vid;const f=frameFrom(el);if(!f){status('Start a camera or open a photo first','bad');return}
+  if(S.live)setLive(false);btn.disabled=true;out.hidden=false;
+  const cur=JSON.parse(buildOptions()),lang=$('#oLang').value,kw=$('#oKw').value.trim();
+  const C=[['Current settings',JSON.stringify(cur)],['Engine defaults','{}'],
+    ['No reasoning, no relations',JSON.stringify({...cur,sections:(cur.sections||[]).filter(x=>x!=='reasoning'&&x!=='relations')})],
+    ['Objects + text, boxes only',JSON.stringify({sections:['objects','text'],fields:['bbox','score'],conf:cur.conf})],
+    ['Objects only, boxes only',JSON.stringify({sections:['objects'],fields:['bbox','score'],conf:cur.conf})]];
+  const rows=[];const paint=()=>{out.innerHTML='<b>'+engineName()+' engine · '+f.width+'×'+f.height+'</b><table><tr><th>Request</th><th class="n">Median</th><th class="n">Output</th></tr>'+rows.map(r=>'<tr><td>'+esc(r[0])+'</td><td class="n">'+esc(r[1])+'</td><td class="n">'+esc(r[2])+'</td></tr>').join('')+'</table>'};
+  S.busy=true;
+  try{for(const [name,opt] of C){rows.push([name,'…','']);paint();const ms=[];let len=0;
+    for(let i=0;i<3;i++){const fr={rgb:f.rgb.slice(),width:f.width,height:f.height};
+      const r=await (S.engine==='native'?nativeDescribe(fr,opt,lang,kw):wasmDescribe(fr,opt,lang,kw));ms.push(r.ms);len=JSON.stringify(r.result).length}
+    ms.sort((a,b)=>a-b);rows[rows.length-1]=[name,Math.round(ms[1])+' ms',(len/1024).toFixed(1)+' KB'];paint()}
+    status('Speed test done','ok');
+  }catch(e){status('Speed test failed: '+e.message,'bad')}finally{S.busy=false;btn.disabled=false}
+}
+$('#bBench').addEventListener('click',bench);
 function updateAbout(){$('#about').textContent=(S.engine==='native'?'Engine: Cactus 4.0.0 native (android-arm64) via mirage-serve on 127.0.0.1:8787. ':'Engine: Cactus 4.0.0 (WASM, in this browser). ')+'Model: Mirage, Apache-2.0, pinned Hugging Face revision, SHA-256 verified. '+(embedded('cact')?'This copy has the engine and weights embedded and runs offline.':'Browser engine downloads ~25 MB once, then runs from cache.')}
 $('#oEngine').addEventListener('change',()=>{S.engine='wasm';initEngine()});
 $('#bReconnect').addEventListener('click',async e=>{const b=e.currentTarget;b.disabled=true;if(await probeNative())useNative();else{status('Native engine not reachable on port 8787','bad');if($('#oEngine').value!=='native')ensureWasm()}b.disabled=false});
